@@ -29,10 +29,14 @@ final class Database {
         var goalOverrides: [String: Int]
     }
     private var snapEpoch = -1
+    private var snapDay = ""      // 快照跨天失效 否则过夜无写入会一直读昨天
+    private var snapGoalML = -1   // 改每日目标同样要重算(连续达标按目标判定)
     private var snapCache: Snapshot?
 
     func snapshot() -> Snapshot {
-        if let c = snapCache, snapEpoch == dataEpoch { return c }
+        let day = Self.dayFormat.string(from: Date())
+        let goalML = AppConfig.shared.dailyGoalML
+        if let c = snapCache, snapEpoch == dataEpoch, snapDay == day, snapGoalML == goalML { return c }
         let days = dayTotals()
         let ov = goalOverrides(dates: days.map { $0.date })
         var byType: [String: Int] = [:]
@@ -55,6 +59,8 @@ final class Database {
             dayTotals: days,
             goalOverrides: ov)
         snapEpoch = dataEpoch
+        snapDay = day
+        snapGoalML = goalML
         snapCache = snap
         return snap
     }
@@ -141,8 +147,9 @@ final class Database {
     // 记一笔
     func addDrink(_ ml: Int, type: DrinkType = .water) -> Int64 {
         dataEpoch += 1
-        let now = Self.tsFormat.string(from: Date())
-        let today = Self.dayFormat.string(from: Date())
+        let stamp = Date()   // 只取一次 两次取可能跨过零点 时间戳归今天日期却算明天
+        let now = Self.tsFormat.string(from: stamp)
+        let today = Self.dayFormat.string(from: stamp)
         let sql = "INSERT INTO drink_records (amount_ml, ts, date, drink_type) VALUES (?, ?, ?, ?)"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return 0 }
@@ -256,34 +263,23 @@ final class Database {
 
     // 连续达标天数(截至某天) 向前回溯 该天没达标不算断
     func streakDays(on target: String, goalML: Int) -> Int {
-        var stmt: OpaquePointer?
-        // LIMIT要够百天徽章用 400天封顶
-        let sql = """
-            SELECT date, CAST(ROUND(COALESCE(SUM(amount_ml * \(Self.ratioCase)), 0)) AS INTEGER)
-            FROM drink_records GROUP BY date ORDER BY date DESC LIMIT 400
-        """
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return 0 }
-        defer { sqlite3_finalize(stmt) }
+        guard goalML > 0, let targetDate = Self.dayFormat.date(from: target) else { return 0 }
+        let byDate = Dictionary(dayTotals().map { ($0.date, $0.ml) }, uniquingKeysWith: { a, _ in a })
         let cal = Calendar.current
         var streak = 0
-        var prevDate: Date?
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            let dateStr = String(cString: sqlite3_column_text(stmt, 0))
-            let total = Int(sqlite3_column_int64(stmt, 1))
-            // 目标日期之前的记录不看
-            if dateStr > target { continue }
-            guard let day = Self.dayFormat.date(from: dateStr) else { break }
-            // 日期断档 连不上就断
-            if let prev = prevDate, cal.dateComponents([.day], from: day, to: prev).day != 1 { break }
-            prevDate = day
-            if total >= goalML {
+        var day = targetDate
+        var isTarget = true
+        while streak < 400 {   // 400天封顶 与百天徽章口径一致
+            if (byDate[Self.dayFormat.string(from: day)] ?? 0) >= goalML {
                 streak += 1
-            } else if dateStr == target {
-                continue // 截至日当天没达标不算断
+            } else if isTarget {
+                // 截至日当天还没达标不算断 继续往前数
             } else {
                 break
             }
-            if dateStr == target { break } // 数到目标日为止
+            isTarget = false
+            guard let prev = cal.date(byAdding: .day, value: -1, to: day) else { break }
+            day = prev
         }
         return streak
     }
@@ -540,7 +536,7 @@ final class Database {
     func allGoalOverrides() -> [[String: Any]] {
         var out: [[String: Any]] = []
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT date, ml FROM goal_overrides ORDER BY date", -1, &stmt, nil) == SQLITE_OK else { return out }
+        guard sqlite3_prepare_v2(db, "SELECT date, goal_ml AS ml FROM goal_overrides ORDER BY date", -1, &stmt, nil) == SQLITE_OK else { return out }
         defer { sqlite3_finalize(stmt) }
         while sqlite3_step(stmt) == SQLITE_ROW {
             let date = String(cString: sqlite3_column_text(stmt, 0))

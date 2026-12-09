@@ -251,9 +251,12 @@ final class UpdateChecker: ObservableObject {
         DMG_PATH="\(fileURL.path)"
         DEST_APP="\(destApp)"
 
-        MOUNT_POINT=$(hdiutil attach "$DMG_PATH" -nobrowse -noverify 2>/dev/null | grep -o '/Volumes/[^\t]*' | head -1)
-
-        if [ -z "$MOUNT_POINT" ]; then
+        # 自己指定挂载目录 不再从 hdiutil 输出里截字符串(卷名会被截断成 /Volumes/owa)
+        MOUNT_POINT="/tmp/owati-update-$$"
+        mkdir -p "$MOUNT_POINT"
+        # 挂载失败(镜像坏了/目录占用)直接开DMG让用户手动处理
+        if ! hdiutil attach "$DMG_PATH" -mountpoint "$MOUNT_POINT" -nobrowse -quiet 2>/dev/null; then
+            rmdir "$MOUNT_POINT" 2>/dev/null
             open "$DMG_PATH"
             exit 1
         fi
@@ -262,6 +265,7 @@ final class UpdateChecker: ObservableObject {
 
         if [ ! -d "$SOURCE_APP" ]; then
             hdiutil detach "$MOUNT_POINT" -quiet 2>/dev/null
+            rmdir "$MOUNT_POINT" 2>/dev/null
             open "$DMG_PATH"
             exit 1
         fi
@@ -269,6 +273,7 @@ final class UpdateChecker: ObservableObject {
         # 架构校验 不含本机架构就放弃自动替换 改开DMG手动处理
         if ! /usr/bin/lipo -archs "$SOURCE_APP/Contents/MacOS/owati" 2>/dev/null | /usr/bin/grep -qw "\(wantArch)"; then
             hdiutil detach "$MOUNT_POINT" -quiet 2>/dev/null
+            rmdir "$MOUNT_POINT" 2>/dev/null
             open "$DMG_PATH"
             exit 1
         fi
@@ -278,6 +283,7 @@ final class UpdateChecker: ObservableObject {
         rm -rf "$DEST_APP"
         cp -R "$SOURCE_APP" "$DEST_APP"
         hdiutil detach "$MOUNT_POINT" -quiet 2>/dev/null
+        rmdir "$MOUNT_POINT" 2>/dev/null
         open "$DEST_APP"
         rm -f "$0"
         """

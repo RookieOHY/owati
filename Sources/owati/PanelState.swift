@@ -66,12 +66,14 @@ final class PanelState: ObservableObject {
     }
     private var panelCachedDay = ""
     private var panelCachedEpoch = -1
+    private var panelCachedGoal = -1
     private var panelCachedData = PanelData(totalML: 0, goal: 0, todayCups: 0, streak: 0, weekCounts: [:], weekTotals: [:], lastDrinkDate: nil)
 
     func panelData() -> PanelData {
         let day = Database.dayFormat.string(from: Date())
         let epoch = Database.shared.dataEpoch
-        if day == panelCachedDay && epoch == panelCachedEpoch { return panelCachedData }
+        let goalML = AppConfig.shared.dailyGoalML
+        if day == panelCachedDay && epoch == panelCachedEpoch && goalML == panelCachedGoal { return panelCachedData }
         let cal = Calendar(identifier: .iso8601) // 周一为一周开始 与weekDrops同源
         let weekStart = cal.dateInterval(of: .weekOfYear, for: Date())!.start
         let days = (0..<7).compactMap { cal.date(byAdding: .day, value: $0, to: weekStart) }
@@ -86,6 +88,7 @@ final class PanelState: ObservableObject {
             lastDrinkDate: Database.shared.lastDrinkDate())
         panelCachedDay = day
         panelCachedEpoch = epoch
+        panelCachedGoal = goalML
         return panelCachedData
     }
 
@@ -123,6 +126,7 @@ final class PanelState: ObservableObject {
     @Published var badgeToastIcon = "trophy.fill"
     @Published var statsChartKind = 0     // 统计每日水合图形态 0水滴 1柱状 2折线 默认水滴
     var wasGoalReached = false            // 上次是否已达标 算跨越用
+    private var engineDay = ""            // 引擎所见日期 跨零点时让面板/达标状态跟着换天
     // 下次提醒时间 引擎驱动 面板右卡显示/倒计时共用
     @Published var nextRemind = Date().addingTimeInterval(45 * 60)
     var remindInterval: TimeInterval = 45 * 60  // 间隔秒 倒计时环算进度用
@@ -364,6 +368,7 @@ final class PanelState: ObservableObject {
     // MARK: 提醒引擎
     // 进程一起来就跑 与面板开不开无关
     func startRemindEngine() {
+        engineDay = Database.dayFormat.string(from: Date())
         loadMenuGlyph()
         scheduleNext(from: Date())
         renderMenuBar()
@@ -554,6 +559,13 @@ final class PanelState: ObservableObject {
     // 每5秒巡检一次 到点才动作
     private func remindTick() {
         let now = Date()
+        // 跨零点: 面板开着过夜也要切到新的一天 不等人重新打开
+        let todayStr = Database.dayFormat.string(from: now)
+        if todayStr != engineDay {
+            engineDay = todayStr
+            wasGoalReached = false      // 新的一天 达标庆祝重新计
+            objectWillChange.send()     // 触发面板重取数据(缓存键已含日期)
+        }
         let idle = idleSeconds()
         // 全屏页到自动关闭时刻 算一次跳过(预览中不计数)
         if fullScreenVisible && now >= fullScreenDeadline {

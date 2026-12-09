@@ -12,8 +12,10 @@ sleep 1
 echo "下载 $TAG 的 aarch64 包..."
 gh release download "$TAG" -R RookieOHY/owati -p '*aarch64*.dmg' -O /tmp/owati_regression.dmg --clobber
 
-MOUNT=$(hdiutil attach /tmp/owati_regression.dmg -nobrowse -noverify 2>/dev/null | grep -o '/Volumes/[^\t]*' | head -1)
-if [ -z "$MOUNT" ]; then
+MOUNT=/tmp/owati-regression-mount
+rm -rf "$MOUNT"; mkdir -p "$MOUNT"
+hdiutil attach /tmp/owati_regression.dmg -mountpoint "$MOUNT" -nobrowse -quiet 2>/dev/null
+if [ ! -d "$MOUNT/owati.app" ]; then
     echo "❌ 挂载失败"
     exit 1
 fi
@@ -21,6 +23,7 @@ fi
 rm -rf build/owati.app
 cp -R "$MOUNT/owati.app" build/owati.app
 hdiutil detach "$MOUNT" -quiet 2>/dev/null
+rmdir "$MOUNT" 2>/dev/null || true
 
 open build/owati.app
 sleep 2
